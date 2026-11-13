@@ -1,123 +1,128 @@
-"""Dimensionless planar orbit around a fixed central body.
+"""Simple planar Neptune--Triton--companion system.
 
-Length unit: L (the initial orbit's semimajor axis).
-Time unit: T = sqrt(L**3 / mu), where mu = G * central_mass.
-Thus r_physical = L * r and t_physical = T * t.
-The dimensionless acceleration is -r / |r|**3, with mu = 1.
-These initial conditions have semimajor axis 1 and exact period 2*pi.
-The orbit starts at apocentre, not pericentre.
+Units: G = 1, Neptune mass = 1, Neptune fixed at (0, 0).
+The two smaller bodies exert gravity on each other and feel Neptune.
+Neptune's response to their gravity is deliberately neglected.
 """
 
 import numpy as np
 
-
-# ------ Settings ------
-
-eccentricity = 0.0
-steps_per_orbit = 1000
-number_of_orbits = 1
-method_name = "Leapfrog"  # "Leapfrog" or "RK4"
+MASSES = np.array([1.0, 2.09e-4, 2.09e-4], dtype=float)
 
 
-# ------ Initial conditions ------
+def initial_conditions(binary_separation=5.0, binary_phase=4.7,
+                       start_x=-200.0, start_y=40.0, v_infinity=0.015):
+    """Return initial r, v arrays of shape (3, 2): Neptune, Triton, companion.
 
-def initial_conditions(e):
-    """Start at apocentre on the negative x-axis; require 0 <= e < 1."""
-    if not 0 <= e < 1:
-        raise ValueError("Eccentricity must satisfy 0 <= e < 1.")
+    Equal-mass binary on an initially circular *internal* orbit.
+    The binary centre of mass approaches Neptune with an approximate
+    hyperbolic speed, initially pointing in the +x direction.
+    """
+    if binary_separation <= 0 or v_infinity < 0:
+        raise ValueError("Separation must be positive and v_infinity nonnegative.")
 
-    r = np.array([-(1.0 + e), 0.0])
-    v = np.array([0.0, -np.sqrt((1.0 - e) / (1.0 + e))])
-    return r, v
-
-
-# ------ Acceleration ------
-
-def acceleration(r):
-    distance = np.linalg.norm(r)
+    r_cm = np.array([start_x, start_y], dtype=float)
+    distance = np.linalg.norm(r_cm)
     if distance == 0:
-        raise ValueError("Gravity is undefined at the central body's position.")
-    return -r / distance**3
+        raise ValueError("Initial binary centre cannot be at Neptune's position.")
 
+    direction = np.array([np.cos(binary_phase), np.sin(binary_phase)])
+    tangent = np.array([-np.sin(binary_phase), np.cos(binary_phase)])
 
-# ------ Leapfrog: drift, kick, drift ------
+    r = np.array([
+        [0.0, 0.0],
+        r_cm + binary_separation / 2.0 * direction,
+        r_cm - binary_separation / 2.0 * direction,
+    ])
 
-def leapfrog_method(r, v, h):
-    r = r + (h / 2) * v
-    v = v + h * acceleration(r)
-    r = r + (h / 2) * v
+    v_approach = np.sqrt(v_infinity**2 + 2.0 * MASSES[0] / distance)
+    v_cm = np.array([v_approach, 0.0])
+    v_binary = 0.5 * np.sqrt((MASSES[1] + MASSES[2]) / binary_separation)
+
+    v = np.array([
+        [0.0, 0.0],
+        v_cm + v_binary * tangent,
+        v_cm - v_binary * tangent,
+    ])
+
     return r, v
 
 
-# ------ Fourth-order Runge-Kutta ------
+# ---------- Gravitational Acceleration ----------
 
-def derivatives(w):
-    r = w[:2]
-    v = w[2:]
-    return np.concatenate((v, acceleration(r)))
+def acceleration(r, masses=MASSES):
+    a = np.zeros_like(r)
+
+    # Neptune (index 0) stays fixed, so only calculate i=1 and i=2.
+    for i in range(1, len(masses)):
+        for j in range(len(masses)):
+            if i == j:
+                continue
+            difference = r[j] - r[i]
+            distance = np.linalg.norm(difference)
+            if distance == 0:
+                raise ValueError("Two bodies occupy the same position.")
+            a[i] += masses[j] * difference / distance**3
+
+    return a
 
 
-def rk4_method(r, v, h):
-    w = np.concatenate((r, v))
+# ---------- Numerical Integrators ----------
 
-    k1 = h * derivatives(w)
-    k2 = h * derivatives(w + k1 / 2)
-    k3 = h * derivatives(w + k2 / 2)
-    k4 = h * derivatives(w + k3)
+def leapfrog_method(r, v, h, masses=MASSES):
+    r = r + h / 2.0 * v
+    a = acceleration(r, masses)
+    v = v + h * a
+    r = r + h / 2.0 * v
+    return r, v
 
-    w = w + (k1 + 2 * k2 + 2 * k3 + k4) / 6
-    return w[:2], w[2:]
+
+def rk4_method(r, v, h, masses=MASSES):
+    k1_r = v
+    k1_v = acceleration(r, masses)
+
+    k2_r = v + h / 2.0 * k1_v
+    k2_v = acceleration(r + h / 2.0 * k1_r, masses)
+
+    k3_r = v + h / 2.0 * k2_v
+    k3_v = acceleration(r + h / 2.0 * k2_r, masses)
+
+    k4_r = v + h * k3_v
+    k4_v = acceleration(r + h * k3_r, masses)
+
+    r = r + h / 6.0 * (k1_r + 2*k2_r + 2*k3_r + k4_r)
+    v = v + h / 6.0 * (k1_v + 2*k2_v + 2*k3_v + k4_v)
+    return r, v
 
 
 methods = {"Leapfrog": leapfrog_method, "RK4": rk4_method}
 
 
-# ------ Simulation ------
+# ---------- Diagnostic ----------
 
-def simulate_orbit(method, r, v, h, N):
-    """Return N+1 dimensionless times, positions and velocities.
+def orbital_energy(r, v, body_index, masses=MASSES):
+    """Instantaneous Neptune-relative two-body specific orbital energy.
 
-    positions[i] and velocities[i] correspond to times[i].
-    The central body stays fixed at (0, 0).
+    Only a reliable capture indicator after the companion moves far away.
     """
-    if not isinstance(N, (int, np.integer)) or N < 1:
-        raise ValueError("N must be a positive integer.")
-    if not np.isfinite(h) or h <= 0:
-        raise ValueError("h must be positive and finite.")
-
-    r = np.array(r, dtype=float, copy=True)
-    v = np.array(v, dtype=float, copy=True)
-
-    positions = np.empty((N + 1, 2))
-    velocities = np.empty((N + 1, 2))
-    times = np.arange(N + 1) * h
-
-    positions[0] = r
-    velocities[0] = v
-
-    for i in range(N):
-        r, v = method(r, v, h)
-        positions[i + 1] = r
-        velocities[i + 1] = v
-
-    return times, positions, velocities
+    difference = r[body_index] - r[0]
+    relative_velocity = v[body_index] - v[0]
+    distance = np.linalg.norm(difference)
+    return 0.5 * np.dot(relative_velocity, relative_velocity) - masses[0] / distance
 
 
-if __name__ == "__main__":
-    if not isinstance(steps_per_orbit, int) or steps_per_orbit < 1:
-        raise ValueError("steps_per_orbit must be a positive integer.")
-    if not isinstance(number_of_orbits, int) or number_of_orbits < 1:
-        raise ValueError("number_of_orbits must be a positive integer.")
+# ---------- Offline Simulation (optional) ----------
 
-    h = 2 * np.pi / steps_per_orbit
-    N = steps_per_orbit * number_of_orbits
-    r, v = initial_conditions(eccentricity)
+def simulate_orbit(method, r, v, h, N, masses=MASSES, save_every=10):
+    positions = [r.copy()]
+    velocities = [v.copy()]
+    times = [0.0]
 
-    times, positions, velocities = simulate_orbit(
-        methods[method_name], r, v, h, N
-    )
+    for i in range(1, N + 1):
+        r, v = method(r, v, h, masses)
+        if i % save_every == 0 or i == N:
+            positions.append(r.copy())
+            velocities.append(v.copy())
+            times.append(i * h)
 
-    print(f"Method: {method_name}")
-    print(f"Samples: {len(times)}")
-    print(f"Final dimensionless time: {times[-1]:.6f}")
-    print(f"Final dimensionless position: {positions[-1]}")
+    return np.array(times), np.array(positions), np.array(velocities)

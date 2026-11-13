@@ -1,236 +1,103 @@
-"""
-Live dimensionless two-body simulation for Godot.
+"""Stream the Neptune binary encounter from Python to Godot.
 
-Requires Integrators.py in the same folder.
+Godot sends a line containing: next
+Python sends one JSON array per line, with 128 rows:
+    [[time, triton_x, triton_y, companion_x, companion_y], ...]
 
-Godot sends:
-    next\\n
-
-Python returns a newline-terminated JSON array:
-    [[time, x, y], [time, x, y], ...]
-
-All times and positions are dimensionless.
-Each new connection starts the orbit again.
+Neptune remains stationary at (0, 0). Each connection restarts the simulation.
 """
 
 import argparse
 import json
 import socket
-
 import numpy as np
 
-from Integrators import initial_conditions, methods
-
-
-# ------ Default settings ------
-# Godot's command-line arguments override these values.
-
-ECCENTRICITY = 0.0
-METHOD = "Leapfrog"
-
-STEPS_PER_ORBIT = 2000
-STEPS_PER_SAMPLE = 4
+from Integrators import initial_conditions, methods, MASSES
 
 HOST = "127.0.0.1"
 PORT = 5050
-
-# Must match the batch size expected by OrbitPlot.gd.
 BATCH_SIZE = 128
 
 
-# ------ Simulate and send data ------
-
-def serve_client(connection):
-    # Initial position and velocity, starting at apocentre.
-    r, v = initial_conditions(ECCENTRICITY)
-
-    method = methods[METHOD]
-
-    # Dimensionless timestep.
-    # These initial conditions have an exact orbital period of 2*pi.
-    h = 2 * np.pi / STEPS_PER_ORBIT
-
+def serve_client(connection, args):
+    r, v = initial_conditions(
+        binary_separation=args.binary_separation,
+        binary_phase=args.binary_phase,
+        start_x=args.start_x,
+        start_y=args.start_y,
+        v_infinity=args.v_infinity,
+    )
+    method = methods[args.method]
     step = 0
     first_batch = True
 
     with connection.makefile("rb") as incoming:
-
         while True:
-            # Wait for Godot to request another batch.
-            # This only blocks Python, not the Godot process.
             line = incoming.readline(1024)
-
             if not line:
                 return
-
             if line != b"next\n":
-                raise ValueError(
-                    "Expected 'next' followed by a newline."
-                )
+                raise ValueError("Expected 'next' followed by newline")
 
             samples = []
-
-            # Include the initial state once, at time zero.
             if first_batch:
-                samples.append([
-                    0.0,
-                    float(r[0]),
-                    float(r[1])
-                ])
-
+                samples.append([0.0, *r[1].tolist(), *r[2].tolist()])
                 first_batch = False
 
-            # Advance the simulation to produce the next batch.
             while len(samples) < BATCH_SIZE:
-
-                for _ in range(STEPS_PER_SAMPLE):
-                    r, v = method(r, v, h)
+                for _ in range(args.steps_per_sample):
+                    r, v = method(r, v, args.timestep, MASSES)
                     step += 1
 
-                if not (
-                    np.isfinite(r).all()
-                    and np.isfinite(v).all()
-                ):
-                    raise ValueError(
-                        "The simulation produced a non-finite state."
-                    )
-
-                simulation_time = step * h
-
+                if not np.isfinite(r).all() or not np.isfinite(v).all():
+                    raise ValueError("Non-finite position or velocity")
                 samples.append([
-                    simulation_time,
-                    float(r[0]),
-                    float(r[1])
+                    step * args.timestep,
+                    float(r[1, 0]), float(r[1, 1]),
+                    float(r[2, 0]), float(r[2, 1]),
                 ])
 
-            # A newline marks the end of a complete message.
-            payload = json.dumps(
-                samples,
-                allow_nan=False,
-                separators=(",", ":")
-            )
+            payload = json.dumps(samples, allow_nan=False, separators=(",", ":"))
+            connection.sendall((payload + "\n").encode("utf-8"))
 
-            connection.sendall(
-                (payload + "\n").encode("utf-8")
-            )
-
-
-# ------ Local server ------
 
 def main():
-    with socket.socket(
-        socket.AF_INET,
-        socket.SOCK_STREAM
-    ) as server:
+    parser = argparse.ArgumentParser(description="Live Neptune binary simulation")
+    parser.add_argument("--method", choices=list(methods), default="Leapfrog")
+    parser.add_argument("--timestep", type=float, default=0.05)
+    parser.add_argument("--steps-per-sample", type=int, default=20)
+    parser.add_argument("--binary-separation", type=float, default=5.0)
+    parser.add_argument("--binary-phase", type=float, default=4.7)
+    parser.add_argument("--start-x", type=float, default=-200.0)
+    parser.add_argument("--start-y", type=float, default=40.0)
+    parser.add_argument("--v-infinity", type=float, default=0.015)
+    args = parser.parse_args()
 
+    if args.timestep <= 0 or args.steps_per_sample < 1:
+        parser.error("Timestep and steps per sample must be positive")
+    if args.binary_separation <= 0 or args.v_infinity < 0:
+        parser.error("Invalid binary separation or v_infinity")
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((HOST, PORT))
         server.listen(1)
-
-        print(
-            f"Waiting for Godot at {HOST}:{PORT}",
-            flush=True
-        )
-
-        print(
-            f"Method: {METHOD}, "
-            f"eccentricity: {ECCENTRICITY}, "
-            f"steps per orbit: {STEPS_PER_ORBIT}, "
-            f"steps per sample: {STEPS_PER_SAMPLE}",
-            flush=True
-        )
+        print(f"Waiting for Godot at {HOST}:{PORT}", flush=True)
+        print(f"Integrator: {args.method}; step: {args.timestep}", flush=True)
 
         while True:
             connection, address = server.accept()
-
             with connection:
-                connection.setsockopt(
-                    socket.IPPROTO_TCP,
-                    socket.TCP_NODELAY,
-                    1
-                )
-
-                print(
-                    f"Godot connected from {address}. "
-                    "Starting a new orbit.",
-                    flush=True
-                )
-
+                connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                print(f"Godot connected: {address}", flush=True)
                 try:
-                    serve_client(connection)
+                    serve_client(connection, args)
+                except (OSError, ValueError, FloatingPointError) as error:
+                    print(f"Session ended: {error}", flush=True)
 
-                except (
-                    OSError,
-                    ValueError,
-                    FloatingPointError
-                ) as error:
-
-                    print(
-                        f"Session ended: {error}",
-                        flush=True
-                    )
-
-                print(
-                    "Waiting for another connection...",
-                    flush=True
-                )
-
-
-# ------ Read settings supplied by Godot ------
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Stream dimensionless orbital positions to Godot."
-    )
-
-    parser.add_argument(
-        "--eccentricity",
-        type=float,
-        default=ECCENTRICITY
-    )
-
-    parser.add_argument(
-        "--method",
-        choices=["Leapfrog", "RK4"],
-        default=METHOD
-    )
-
-    parser.add_argument(
-        "--steps-per-orbit",
-        type=int,
-        default=STEPS_PER_ORBIT
-    )
-
-    parser.add_argument(
-        "--steps-per-sample",
-        type=int,
-        default=STEPS_PER_SAMPLE
-    )
-
-    args = parser.parse_args()
-
-    if not 0 <= args.eccentricity < 1:
-        parser.error(
-            "Eccentricity must satisfy 0 <= e < 1."
-        )
-
-    if args.steps_per_orbit < 1:
-        parser.error(
-            "Steps per orbit must be positive."
-        )
-
-    if args.steps_per_sample < 1:
-        parser.error(
-            "Steps per sample must be positive."
-        )
-
-    ECCENTRICITY = args.eccentricity
-    METHOD = args.method
-
-    STEPS_PER_ORBIT = args.steps_per_orbit
-    STEPS_PER_SAMPLE = args.steps_per_sample
-
     try:
         main()
-
     except KeyboardInterrupt:
-        print("\nSimulation stopped.")
+        print("Simulation stopped")
