@@ -1,50 +1,27 @@
 extends Node2D
 
-# Attach to the same Main node as your previous Jupiter project.
-# Main must have a child Node2D named OrbitPlot.
+# Attach this to the root Main Node2D.
+# The scene must contain a child Node2D named OrbitPlot, with OrbitPlot.gd.
+# ALL experiment settings are defined in python/orbit_server.py.
+# Only the Python executable path is configured here (if needed).
 
-@export_group("Python")
 @export var python_executable: String = "python"
-
-@export_group("Binary initial conditions")
-@export_range(0.5, 100.0, 0.5) var binary_separation: float = 5.0
-@export_range(0.0, 6.2831853, 0.01) var binary_phase: float = 4.7
-@export var start_x: float = -200.0
-@export var start_y: float = 40.0
-@export_range(0.0, 2.0, 0.001) var v_infinity: float = 0.015
-
-@export_group("Numerical integration")
-@export_enum("Leapfrog", "RK4") var integrator: String = "Leapfrog"
-@export_range(0.001, 1.0, 0.001) var timestep: float = 0.05
-@export_range(1, 1000, 1) var steps_per_sample: int = 20
-
-@export_group("Display")
-@export_range(0.0, 5000.0, 1.0) var playback_speed: float = 100.0
-@export_range(0.05, 20.0, 0.05) var plot_scale: float = 2.0
-
 var python_pid: int = -1
 
 
 func _ready() -> void:
-	$OrbitPlot.playback_speed = playback_speed
-	$OrbitPlot.pixels_per_unit = plot_scale
-
 	var script_path: String = ProjectSettings.globalize_path("res://python/orbit_server.py")
-	var arguments := PackedStringArray([
-		script_path,
-		"--binary-separation", str(binary_separation),
-		"--binary-phase", str(binary_phase),
-		"--start-x", str(start_x),
-		"--start-y", str(start_y),
-		"--v-infinity", str(v_infinity),
-		"--method", integrator,
-		"--timestep", str(timestep),
-		"--steps-per-sample", str(steps_per_sample)
-	])
+	if not FileAccess.file_exists(script_path):
+		push_error("Missing python/orbit_server.py. Copy the supplied python folder into your project.")
+		return
 
-	python_pid = OS.create_process(python_executable, arguments)
-	if python_pid == -1:
-		push_error("Could not launch Python. Check python_executable and the python/ folder.")
+	# No --physics flags from Godot: Python is the source of truth.
+	python_pid = OS.create_process(python_executable, PackedStringArray([script_path]))
+	if python_pid <= 0:
+		push_error("Could not launch Python. Check python_executable and your Python installation.")
+	else:
+		print("[Godot] Started Python simulation PID ", python_pid)
+		print("[Godot] All model controls are in python/orbit_server.py")
 
 
 func _exit_tree() -> void:

@@ -5,8 +5,6 @@
 
 [node name="Main" type="Node2D" unique_id=1702420146]
 script = ExtResource("1_duvo2")
-start_y = 0.0
-v_infinity = 0.02
 
 [node name="OrbitPlot" type="Node2D" parent="." unique_id=771659775]
 script = ExtResource("1_pk53k")
