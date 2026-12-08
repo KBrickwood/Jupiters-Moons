@@ -9,17 +9,17 @@ class Settings:
     # ---------- Initial Conditions ----------
     masses = np.array([1.0, 2.09e-4, 2.09e-4])
     binary_separation = 1.5
-    binary_phase_deg = 90  # Companion-to-Triton vector, anticlockwise from +x
+    binary_phase_deg = -90  # Companion-to-Triton vector, anticlockwise from +x
     start_distance = 200.0
     binary_speed = 0.1005
-    velocity_angle_deg = 15
+    velocity_angle_deg = 5
 
     # ---------- Simulation Settings ----------
     if_neptune = True
     if_sun = False
     detect_collisions = True
     neptune_radius = 1.0
-    simulation_time = 120000
+    simulation_time = 1200000
     adaptive_timestepping = True
     single_eta = 0.001
     single_h_max = 2.0
@@ -71,7 +71,7 @@ def orbital_energy(r, v, body, masses):
         - masses[0] / distance
     )
 
-def simulate(cfg, speed, angle_deg, phase_deg):
+def simulate(cfg, speed, angle_deg, phase_deg, *, sample_callback=None):
     masses = cfg.masses
     r, v = initial_conditions(cfg, speed, angle_deg, phase_deg)
     active = np.array([False, True, True])
@@ -97,6 +97,10 @@ def simulate(cfg, speed, angle_deg, phase_deg):
         L_companion_values = [angular_momentum(r, v, 2, masses)]
         initial_L_total = L_triton_values[0] + L_companion_values[0]
         angular_momentum_times = [0.0]
+
+    # Optional live viewer: send the initial state before taking any steps.
+    if sample_callback is not None:
+        sample_callback(t, positions[-1], velocities[-1], collision_times)
 
     while t < duration:
         current_time = t
@@ -129,6 +133,8 @@ def simulate(cfg, speed, angle_deg, phase_deg):
             positions.append(r.copy())
             velocities.append(v.copy())
             times.append(t)
+            if sample_callback is not None:
+                sample_callback(t, positions[-1], velocities[-1], collision_times)
         if not np.any(np.isfinite(collision_times[1:])):
             if cfg.measure_numerical_error and (step_count % cfg.energy_check_every == 0 or final_step):
                 energy_values.append(total_energy(r, v, masses, cfg.if_neptune, cfg.if_sun))

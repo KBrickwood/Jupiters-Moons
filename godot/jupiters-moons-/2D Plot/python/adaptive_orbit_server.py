@@ -1,4 +1,4 @@
-"""Compute a single trajectory and send its timestamped samples to Godot."""
+"""Stream timestamped samples to Godot as the trajectory is integrated."""
 import json
 import socket
 
@@ -9,7 +9,6 @@ from single_simulation import orbital_energy, settings, simulate
 
 HOST = "127.0.0.1"
 PORT = 5050
-BATCH_SIZE = 128
 
 VIEW = {
     "playback_speed": 120.0,  # Simulation time units per real second
@@ -19,27 +18,24 @@ VIEW = {
 }
 
 
-def viewer_rows(cfg, result):
-    collision_times = result["collision_times"]
+def viewer_row(cfg, t, r, v, collision_times):
     total_binary_mass = cfg.masses[1] + cfg.masses[2]
+    separation = np.linalg.norm(r[1] - r[2])
+    binary_energy = None
+    if t < min(collision_times[1:]) and separation > 0:
+        relative_velocity = v[1] - v[2]
+        binary_energy = float(
+            0.5 * np.dot(relative_velocity, relative_velocity)
+            - total_binary_mass / separation
+        )
 
-    for t, r, v in zip(result["times"], result["positions"], result["velocities"]):
-        separation = np.linalg.norm(r[1] - r[2])
-        binary_energy = None
-        if t < min(collision_times[1:]) and separation > 0:
-            relative_velocity = v[1] - v[2]
-            binary_energy = float(
-                0.5 * np.dot(relative_velocity, relative_velocity)
-                - total_binary_mass / separation
-            )
-
-        energies = [
-            float(orbital_energy(r, v, body, cfg.masses))
-            if cfg.if_neptune and t < collision_times[body] else None
-            for body in (1, 2)
-        ]
-        yield [float(t), *r[1:].ravel().tolist(), float(separation),
-               binary_energy, *energies]
+    energies = [
+        float(orbital_energy(r, v, body, cfg.masses))
+        if cfg.if_neptune and t < collision_times[body] else None
+        for body in (1, 2)
+    ]
+    return [float(t), *r[1:].ravel().tolist(), float(separation),
+            binary_energy, *energies]
 
 
 def send(connection, message):
@@ -49,16 +45,17 @@ def send(connection, message):
 
 def serve_client(connection, cfg):
     send(connection, {"type": "config", **VIEW})
-    result = simulate(cfg, cfg.binary_speed, cfg.velocity_angle_deg, cfg.binary_phase_deg)
-    rows = []
-    for row in viewer_rows(cfg, result):
-        rows.append(row)
-        if len(rows) == BATCH_SIZE:
-            send(connection, {"type": "samples", "rows": rows})
-            rows = []
+    def stream_sample(t, r, v, collision_times):
+        row = viewer_row(cfg, t, r, v, collision_times)
+        send(connection, {"type": "samples", "rows": [row]})
+
+    result = simulate(
+        cfg, cfg.binary_speed, cfg.velocity_angle_deg, cfg.binary_phase_deg,
+        sample_callback=stream_sample
+    )
 
     reason = "Both moons collided" if not result["active"][1:].any() else "Simulation complete"
-    send(connection, {"type": "samples", "rows": rows, "finished": True, "reason": reason})
+    send(connection, {"type": "samples", "rows": [], "finished": True, "reason": reason})
     connection.settimeout(10.0)
     with connection.makefile("rb") as incoming:
         incoming.readline(32)  # Godot acknowledges receipt of the final batch.
@@ -72,6 +69,7 @@ def main():
         print(f"Waiting for Godot at {HOST}:{PORT}", flush=True)
         connection, _ = server.accept()
     with connection:
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
             serve_client(connection, settings)
         except (ValueError, RuntimeError, FloatingPointError) as error:

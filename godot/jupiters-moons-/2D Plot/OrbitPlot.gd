@@ -2,7 +2,7 @@ extends Node2D
 
 # Read-only Godot viewer for the Python Neptune binary simulation.
 # Python owns ALL physics, numerical and initial-condition settings.
-# Playback starts once the complete timestamped trajectory is available.
+# Playback begins as soon as samples arrive.
 
 const HOST: String = "127.0.0.1"
 const PORT: int = 5050
@@ -39,7 +39,7 @@ var triton_energy: Variant = null
 var companion_energy: Variant = null
 var triton_trail: Array[Vector2] = []
 var companion_trail: Array[Vector2] = []
-var status_text: String = "Starting Python..."
+var status_text: String = "waiting"
 
 
 func _ready() -> void:
@@ -53,15 +53,14 @@ func attempt_connect() -> void:
 	peer.disconnect_from_host()
 	peer = StreamPeerTCP.new()
 	var err: Error = peer.connect_to_host(HOST, PORT)
+	status_text = "waiting"
 	if err != OK:
-		status_text = "Waiting for Python server..."
-	else:
-		status_text = "Connecting to Python..."
+		status_text = "waiting"
 
 
 func fail_connection(message: String) -> void:
 	failed = true
-	status_text = message
+	status_text = "waiting"
 	peer.disconnect_from_host()
 	push_error(message)
 
@@ -78,7 +77,7 @@ func consume_line(line: String) -> void:
 		pixels_per_unit = float(decoded.get("pixels_per_unit", 2.0))
 		camera_mode = str(decoded.get("camera_mode", "neptune"))
 		max_trail_points = maxi(100, int(decoded.get("max_trail_points", 5000)))
-		status_text = "Computing trajectory in Python..."
+		status_text = "waiting"
 		return
 
 	if kind == "error":
@@ -114,7 +113,6 @@ func consume_line(line: String) -> void:
 		finish_reason = str(decoded.get("reason", "Simulation complete"))
 		# Receipt acknowledgement only: no Python physics controls are sent.
 		peer.put_data("received\n".to_utf8_buffer())
-
 
 
 func read_stream() -> void:
@@ -153,7 +151,7 @@ func _process(delta: float) -> void:
 		retry_elapsed += delta
 		if connection_status == StreamPeerTCP.STATUS_CONNECTED:
 			connected_once = true
-			status_text = "Connected to Python"
+			status_text = "waiting"
 		elif connect_elapsed > CONNECTION_TIMEOUT_SECONDS:
 			fail_connection("Could not reach Python. Check the Python process and port 5050.")
 		elif retry_elapsed >= CONNECTION_RETRY_SECONDS and connection_status != StreamPeerTCP.STATUS_CONNECTING:
@@ -168,13 +166,15 @@ func _process(delta: float) -> void:
 		else:
 			fail_connection("Python server disconnected unexpectedly")
 
-	if finished and not failed:
+	if not samples.is_empty() and not failed:
 		var now_usec: int = Time.get_ticks_usec()
 		var elapsed: float = 0.0
 		if last_tick_usec != 0:
 			elapsed = (now_usec - last_tick_usec) / 1000000.0
 		last_tick_usec = now_usec
 		update_playback(elapsed)
+	else:
+		status_text = "waiting"
 	queue_redraw()
 
 
@@ -189,7 +189,7 @@ func add_trail_point(triton: Vector2, companion: Vector2) -> void:
 
 func update_playback(delta: float) -> void:
 	if samples.is_empty():
-		status_text = "No trajectory samples"
+		status_text = "waiting"
 		return
 
 	var end_time: float = float(samples[-1][0])
@@ -222,16 +222,16 @@ func update_playback(delta: float) -> void:
 	triton_energy = a[5]
 	companion_energy = a[6]
 
-	var mode: String = "Playing"
-	if playback_time >= end_time:
-		mode = "Finished: " + finish_reason
-	elif not playing:
-		mode = "Paused"
-	status_text = "%s | t = %.1f | speed = %.0f units/s | zoom = %.2f" % [mode, playback_time, playback_speed, pixels_per_unit]
+	if finished and playback_time >= end_time:
+		status_text = "complete"
+	elif playback_time >= end_time and not finished:
+		status_text = "waiting"
+	else:
+		status_text = "running"
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	# These only affect the local VIEW, not any Python physics parameters.
+	# Keep only the local view controls that are useful for illustration.
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_SPACE:
 			playing = not playing
@@ -274,12 +274,6 @@ func draw_trail(points: Array[Vector2], colour: Color) -> void:
 	draw_polyline(screen_points, colour, 1.5, true)
 
 
-func energy_text(value: Variant) -> String:
-	if value == null:
-		return "--"
-	return "%.7f" % float(value)
-
-
 func _draw() -> void:
 	var view_size: Vector2 = get_viewport_rect().size
 	var centre: Vector2 = simulation_to_screen(Vector2.ZERO)
@@ -292,16 +286,12 @@ func _draw() -> void:
 	# Neptune is much larger than either moon. Use a minimum screen radius
 	# so it remains visible when zoomed out (visual size is not to scale).
 	draw_circle(centre, maxf(18.0, pixels_per_unit), Color(0.25, 0.50, 1.0))
-	if finished and not samples.is_empty():
+	if not samples.is_empty():
 		draw_circle(simulation_to_screen(triton_position), 6.0, Color(1.0, 0.68, 0.25))
 		draw_circle(simulation_to_screen(companion_position), 6.0, Color(0.25, 0.90, 0.65))
 
 	var font: Font = ThemeDB.fallback_font
-	draw_string(font, Vector2(18, 31), status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17)
-	draw_string(font, Vector2(18, 56), "Separation = %.4f  |  Specific binary energy = %s" % [current_separation, energy_text(binary_energy)], HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
-	draw_string(font, Vector2(18, 78), "Neptune-relative energies: Triton %s  |  Companion %s" % [energy_text(triton_energy), energy_text(companion_energy)], HORIZONTAL_ALIGNMENT_LEFT, -1, 15)
-	draw_string(font, Vector2(18, 105), "Blue: Neptune  |  Orange: Triton  |  Green: Companion", HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
-	draw_string(font, Vector2(18, 127), "Space: pause  |  Up/Down: speed  |  +/-: zoom  |  C: camera (%s)" % camera_mode, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
+	draw_string(font, Vector2(18, 31), status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20)
 
 
 func _exit_tree() -> void:

@@ -43,7 +43,7 @@ const PRIMORDIAL_NAMES = ["Ariel", "Umbriel", "Dione", "Rhea"]
 const PRIMORDIAL_COLOURS = [Color(0.75, 0.65, 1.0), Color(0.35, 0.85, 1.0), Color(1.0, 0.45, 0.55), Color(0.95, 0.9, 0.4)]
 var primordial_positions: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO]
 var primordial_trails: Array = []
-var status_text: String = "Starting Python..."
+var status_text: String = "waiting"
 
 
 func _ready() -> void:
@@ -61,14 +61,14 @@ func attempt_connect() -> void:
 	peer = StreamPeerTCP.new()
 	var err: Error = peer.connect_to_host(HOST, PORT)
 	if err != OK:
-		status_text = "Waiting for Python server..."
+		status_text = "waiting"
 	else:
-		status_text = "Connecting to Python..."
+		status_text = "waiting"
 
 
 func fail_connection(message: String) -> void:
 	failed = true
-	status_text = message
+	status_text = "waiting"
 	peer.disconnect_from_host()
 	push_error(message)
 
@@ -85,14 +85,11 @@ func consume_line(line: String) -> void:
 		pixels_per_unit = float(decoded.get("pixels_per_unit", 2.0))
 		camera_mode = str(decoded.get("camera_mode", "neptune"))
 		max_trail_points = maxi(100, int(decoded.get("max_trail_points", 5000)))
-		status_text = "Waiting for first trajectory sample..."
+		status_text = "waiting"
 		return
 
 	if kind == "progress":
-		var current: float = float(decoded.get("time", 0.0))
-		var duration: float = float(decoded.get("duration", 1.0))
-		var steps: int = int(decoded.get("steps", 0))
-		status_text = "Computing: %.1f%% | t = %.1f / %.1f | steps = %d" % [100.0 * current / maxf(duration, 0.000001), current, duration, steps]
+		# Progress messages are still accepted, but not displayed.
 		return
 
 	if kind == "error":
@@ -174,7 +171,7 @@ func _process(delta: float) -> void:
 		retry_elapsed += delta
 		if connection_status == StreamPeerTCP.STATUS_CONNECTED:
 			connected_once = true
-			status_text = "Connected to Python"
+			status_text = "waiting"
 		elif connect_elapsed > CONNECTION_TIMEOUT_SECONDS:
 			fail_connection("Could not reach Python. Check the Python process and port 5050.")
 		elif retry_elapsed >= CONNECTION_RETRY_SECONDS and connection_status != StreamPeerTCP.STATUS_CONNECTING:
@@ -214,7 +211,7 @@ func add_trail_point(triton: Vector2, companion: Vector2, moons: Array) -> void:
 
 func update_playback(delta: float) -> void:
 	if samples.is_empty():
-		status_text = "No trajectory samples"
+		status_text = "waiting"
 		return
 
 	var end_time: float = float(samples[-1][0])
@@ -249,16 +246,12 @@ func update_playback(delta: float) -> void:
 	triton_energy = a[5]
 	companion_energy = a[6]
 
-	var mode: String = "Playing"
 	if finished and playback_time >= end_time:
-		mode = "Finished: " + finish_reason
-	elif not playing:
-		mode = "Paused"
-	elif playback_time >= end_time:
-		mode = "Waiting for Python"
-	elif not finished:
-		mode = "Live integration"
-	status_text = "%s | t = %.1f | speed = %.0f units/s | zoom = %.2f" % [mode, playback_time, playback_speed, pixels_per_unit]
+		status_text = "complete"
+	elif playback_time >= end_time or not playing:
+		status_text = "waiting"
+	else:
+		status_text = "running"
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -336,11 +329,7 @@ func _draw() -> void:
 			var point: Vector2 = simulation_to_screen(primordial_positions[i])
 			draw_circle(point, 4.0, PRIMORDIAL_COLOURS[i])
 			draw_string(font, point + Vector2(7, -7), PRIMORDIAL_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-	draw_string(font, Vector2(18, 31), status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17)
-	draw_string(font, Vector2(18, 56), "Separation = %.4f  |  Specific binary energy = %s" % [current_separation, energy_text(binary_energy)], HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
-	draw_string(font, Vector2(18, 78), "Neptune-relative energies: Triton %s  |  Companion %s" % [energy_text(triton_energy), energy_text(companion_energy)], HORIZONTAL_ALIGNMENT_LEFT, -1, 15)
-	draw_string(font, Vector2(18, 105), "Blue: Neptune  |  Orange: Triton  |  Green: Companion", HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
-	draw_string(font, Vector2(18, 127), "Space: pause  |  Up/Down: speed  |  +/-: zoom  |  C: camera (%s)" % camera_mode, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
+	draw_string(font, Vector2(18, 31), status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 20)
 
 
 func _exit_tree() -> void:

@@ -1,0 +1,20 @@
+Traceback (most recent call last):
+  File "F:\Jupiters-Moons\godot\jupiters-moons-\2D Primordial Moons Included\python\adaptive_orbit_server.py", line 85, in main
+    serve_client(connection, settings)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\Jupiters-Moons\godot\jupiters-moons-\2D Primordial Moons Included\python\adaptive_orbit_server.py", line 67, in serve_client
+    result = simulate(cfg, progress_callback=report_progress,
+                      sample_callback=stream_sample)
+  File "F:\Jupiters-Moons\godot\jupiters-moons-\2D Primordial Moons Included\python\seven_body_simulation.py", line 106, in simulate
+    save()
+    ~~~~^^
+  File "F:\Jupiters-Moons\godot\jupiters-moons-\2D Primordial Moons Included\python\seven_body_simulation.py", line 71, in save
+    sample_callback(t, positions[-1], velocities[-1])
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\Jupiters-Moons\godot\jupiters-moons-\2D Primordial Moons Included\python\adaptive_orbit_server.py", line 65, in stream_sample
+    send(connection, {"type": "samples", "rows": [viewer_row(cfg, t, r, v)]})
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "F:\Jupiters-Moons\godot\jupiters-moons-\2D Primordial Moons Included\python\adaptive_orbit_server.py", line 49, in send
+    connection.sendall((line + "\n").encode("ascii"))
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host
