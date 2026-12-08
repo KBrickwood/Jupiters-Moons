@@ -1,0 +1,19 @@
+[remap]
+
+importer="csv_translation"
+type="Translation"
+uid="uid://cjmu2ir5pcmyr"
+
+[deps]
+
+files=["res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.separation.translation", "res://2D Plot/python/results/triton_long_run.separation.translation", "res://2D Plot/python/results/triton_long_run.binary.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.total.translation", "res://2D Plot/python/results/triton_long_run.total.translation", "res://2D Plot/python/results/triton_long_run.total.translation"]
+
+source_file="res://2D Plot/python/results/triton_long_run.csv"
+dest_files=["res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.separation.translation", "res://2D Plot/python/results/triton_long_run.separation.translation", "res://2D Plot/python/results/triton_long_run.binary.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.triton.translation", "res://2D Plot/python/results/triton_long_run.companion.translation", "res://2D Plot/python/results/triton_long_run.total.translation", "res://2D Plot/python/results/triton_long_run.total.translation", "res://2D Plot/python/results/triton_long_run.total.translation"]
+
+[params]
+
+compress=1
+delimiter=0
+unescape_keys=false
+unescape_translations=true

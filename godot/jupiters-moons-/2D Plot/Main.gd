@@ -2,17 +2,17 @@ extends Node2D
 
 # Attach this to the root Main Node2D.
 # The scene must contain a child Node2D named OrbitPlot, with OrbitPlot.gd.
-# ALL experiment settings are defined in python/orbit_server.py.
+# Experiment settings are defined in python/single_simulation.py.
 # Only the Python executable path is configured here (if needed).
 
-@export var python_executable: String = "python"
+@export var python_executable: String = "python3" if OS.get_name() != "Windows" else "python"
 var python_pid: int = -1
 
 
 func _ready() -> void:
-	var script_path: String = ProjectSettings.globalize_path("res://python/orbit_server.py")
+	var script_path: String = ProjectSettings.globalize_path("res://2D Plot/python/adaptive_orbit_server.py")
 	if not FileAccess.file_exists(script_path):
-		push_error("Missing python/orbit_server.py. Copy the supplied python folder into your project.")
+		push_error("Missing python/adaptive_orbit_server.py. Copy the supplied python folder into your project.")
 		return
 
 	# No --physics flags from Godot: Python is the source of truth.
@@ -21,7 +21,7 @@ func _ready() -> void:
 		push_error("Could not launch Python. Check python_executable and your Python installation.")
 	else:
 		print("[Godot] Started Python simulation PID ", python_pid)
-		print("[Godot] All model controls are in python/orbit_server.py")
+		print("[Godot] Model settings are in python/single_simulation.py")
 
 
 func _exit_tree() -> void:

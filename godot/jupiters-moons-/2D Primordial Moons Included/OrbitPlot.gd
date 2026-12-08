@@ -1,25 +1,23 @@
 extends Node2D
 
-# Read-only Godot viewer for the Python Neptune binary simulation.
+# Read-only Godot viewer for the Python Neptune seven-body simulation.
 # Python owns ALL physics, numerical and initial-condition settings.
-# Godot sends only "next" to request more already-computed positions.
+# Playback starts as soon as timestamped trajectory samples arrive.
 
 const HOST: String = "127.0.0.1"
 const PORT: int = 5050
 const MAX_READ_BYTES: int = 65536
 const MAX_MESSAGE_BYTES: int = 262144
-const REFILL_SAMPLES: int = 160
-const MAX_BUFFER_SAMPLES: int = 1024
 const CONNECTION_RETRY_SECONDS: float = 0.6
 const CONNECTION_TIMEOUT_SECONDS: float = 30.0
 
 var peer: StreamPeerTCP = StreamPeerTCP.new()
 var received_text: String = ""
 
-# Each sample: [time, Vector2(Triton), Vector2(Companion), separation, E_binary, E_T, E_C]
+# Each sample: [time, Vector2(Triton), Vector2(Companion), separation, E_binary, E_T, E_C, Array of four primordial positions]
 var samples: Array = []
 var sample_index: int = 0
-var request_pending: bool = false
+var last_tick_usec: int = 0
 var finished: bool = false
 var finish_reason: String = ""
 var connected_once: bool = false
@@ -41,10 +39,17 @@ var triton_energy: Variant = null
 var companion_energy: Variant = null
 var triton_trail: Array[Vector2] = []
 var companion_trail: Array[Vector2] = []
+const PRIMORDIAL_NAMES = ["Ariel", "Umbriel", "Dione", "Rhea"]
+const PRIMORDIAL_COLOURS = [Color(0.75, 0.65, 1.0), Color(0.35, 0.85, 1.0), Color(1.0, 0.45, 0.55), Color(0.95, 0.9, 0.4)]
+var primordial_positions: Array[Vector2] = [Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO]
+var primordial_trails: Array = []
 var status_text: String = "Starting Python..."
 
 
 func _ready() -> void:
+	for i in range(4):
+		var trail: Array[Vector2] = []
+		primordial_trails.append(trail)
 	# Retry startup connection because Godot may start before Python opens port 5050.
 	attempt_connect()
 
@@ -80,7 +85,18 @@ func consume_line(line: String) -> void:
 		pixels_per_unit = float(decoded.get("pixels_per_unit", 2.0))
 		camera_mode = str(decoded.get("camera_mode", "neptune"))
 		max_trail_points = maxi(100, int(decoded.get("max_trail_points", 5000)))
-		status_text = "Connected: physics controlled by Python"
+		status_text = "Waiting for first trajectory sample..."
+		return
+
+	if kind == "progress":
+		var current: float = float(decoded.get("time", 0.0))
+		var duration: float = float(decoded.get("duration", 1.0))
+		var steps: int = int(decoded.get("steps", 0))
+		status_text = "Computing: %.1f%% | t = %.1f / %.1f | steps = %d" % [100.0 * current / maxf(duration, 0.000001), current, duration, steps]
+		return
+
+	if kind == "error":
+		fail_connection(str(decoded.get("message", "Python simulation failed")))
 		return
 
 	if kind != "samples":
@@ -93,8 +109,8 @@ func consume_line(line: String) -> void:
 		return
 
 	for row in rows:
-		if not row is Array or row.size() != 9:
-			fail_connection("Expected 9 values per sample")
+		if not row is Array or row.size() != 17:
+			fail_connection("Expected 17 values per sample")
 			return
 		var t: float = float(row[0])
 		var triton: Vector2 = Vector2(float(row[1]), float(row[2]))
@@ -105,16 +121,21 @@ func consume_line(line: String) -> void:
 		if not samples.is_empty() and t <= float(samples[-1][0]):
 			fail_connection("Sample times are not increasing")
 			return
-		samples.append([t, triton, companion, float(row[5]), row[6], row[7], row[8]])
+		var moons: Array[Vector2] = []
+		for i in range(4):
+			var position: Vector2 = Vector2(float(row[9 + 2*i]), float(row[10 + 2*i]))
+			if not position.is_finite():
+				fail_connection("Non-finite primordial moon position")
+				return
+			moons.append(position)
+		samples.append([t, triton, companion, float(row[5]), row[6], row[7], row[8], moons])
 
-	request_pending = false
 	finished = bool(decoded.get("finished", false))
 	if finished:
 		finish_reason = str(decoded.get("reason", "Simulation complete"))
 		# Receipt acknowledgement only: no Python physics controls are sent.
 		peer.put_data("received\n".to_utf8_buffer())
-	if samples.size() > MAX_BUFFER_SAMPLES:
-		fail_connection("Viewer buffer exceeded limit")
+
 
 
 func read_stream() -> void:
@@ -162,27 +183,27 @@ func _process(delta: float) -> void:
 		queue_redraw()
 		return
 
-	if connection_status == StreamPeerTCP.STATUS_CONNECTED:
-		read_stream()
-		if not failed and not finished and samples.size() < REFILL_SAMPLES and not request_pending:
-			var err: Error = peer.put_data("next\n".to_utf8_buffer())
-			if err == OK:
-				request_pending = true
-			else:
-				fail_connection("Unable to request new frames")
-	elif not finished:
-		fail_connection("Python server disconnected unexpectedly")
+	if not finished:
+		if connection_status == StreamPeerTCP.STATUS_CONNECTED:
+			read_stream()
+		else:
+			fail_connection("Python server disconnected unexpectedly")
 
-	if not failed:
-		update_playback(delta)
-		# Preserve the interpolation start sample and remove samples already displayed.
-		if sample_index > 0:
-			samples = samples.slice(sample_index)
-			sample_index = 0
+	if not samples.is_empty() and not failed:
+		var now_usec: int = Time.get_ticks_usec()
+		var elapsed: float = 0.0
+		if last_tick_usec != 0:
+			elapsed = (now_usec - last_tick_usec) / 1000000.0
+		last_tick_usec = now_usec
+		update_playback(elapsed)
 	queue_redraw()
 
 
-func add_trail_point(triton: Vector2, companion: Vector2) -> void:
+func add_trail_point(triton: Vector2, companion: Vector2, moons: Array) -> void:
+	for i in range(4):
+		primordial_trails[i].append(moons[i])
+		if primordial_trails[i].size() > max_trail_points:
+			primordial_trails[i].remove_at(0)
 	triton_trail.append(triton)
 	companion_trail.append(companion)
 	if triton_trail.size() > max_trail_points:
@@ -192,43 +213,52 @@ func add_trail_point(triton: Vector2, companion: Vector2) -> void:
 
 
 func update_playback(delta: float) -> void:
-	if samples.size() < 2:
-		if not finished:
-			status_text = "Buffering frames..."
+	if samples.is_empty():
+		status_text = "No trajectory samples"
 		return
 
-	var target: float = playback_time
+	var end_time: float = float(samples[-1][0])
 	if playing:
-		target += minf(delta, 0.1) * maxf(playback_speed, 0.0)
+		playback_time = minf(playback_time + delta * playback_speed, end_time)
 
-	var waiting: bool = target > float(samples[-1][0])
-	playback_time = minf(target, float(samples[-1][0]))
-	while sample_index + 1 < samples.size() - 1 and float(samples[sample_index + 1][0]) <= playback_time:
-		add_trail_point(samples[sample_index][1], samples[sample_index][2])
-		sample_index += 1
+	# Skip directly to the two timestamps bracketing the playback clock.
+	var previous_index: int = sample_index
+	var low: int = sample_index
+	var high: int = samples.size() - 1
+	while low < high:
+		var middle: int = low + ((high - low + 1) >> 1)
+		if float(samples[middle][0]) <= playback_time:
+			low = middle
+		else:
+			high = middle - 1
+	sample_index = low
+	var trail_start: int = maxi(previous_index, sample_index - max_trail_points)
+	for i in range(trail_start, sample_index):
+		add_trail_point(samples[i][1], samples[i][2], samples[i][7])
 
 	var a: Array = samples[sample_index]
-	var b: Array = samples[sample_index + 1]
+	var b: Array = samples[mini(sample_index + 1, samples.size() - 1)]
 	var dt: float = float(b[0]) - float(a[0])
-	if dt <= 0:
-		return
-	var fraction: float = clampf((playback_time - float(a[0])) / dt, 0.0, 1.0)
+	var fraction: float = (playback_time - float(a[0])) / dt if dt > 0 else 0.0
 	triton_position = (a[1] as Vector2).lerp(b[1] as Vector2, fraction)
 	companion_position = (a[2] as Vector2).lerp(b[2] as Vector2, fraction)
-	current_separation = lerpf(float(a[3]), float(b[3]), fraction)
-	# Energies are instantaneous values from the nearest stored sample.
+	for i in range(4):
+		primordial_positions[i] = (a[7][i] as Vector2).lerp(b[7][i] as Vector2, fraction)
+	current_separation = triton_position.distance_to(companion_position)
 	binary_energy = a[4]
 	triton_energy = a[5]
 	companion_energy = a[6]
 
 	var mode: String = "Playing"
-	if not playing:
-		mode = "Paused"
-	elif finished and waiting:
+	if finished and playback_time >= end_time:
 		mode = "Finished: " + finish_reason
-	elif waiting:
-		mode = "Buffering"
-	status_text = "%s | t = %.1f | speed = %.0f | zoom = %.2f" % [mode, playback_time, playback_speed, pixels_per_unit]
+	elif not playing:
+		mode = "Paused"
+	elif playback_time >= end_time:
+		mode = "Waiting for Python"
+	elif not finished:
+		mode = "Live integration"
+	status_text = "%s | t = %.1f | speed = %.0f units/s | zoom = %.2f" % [mode, playback_time, playback_speed, pixels_per_unit]
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -290,14 +320,24 @@ func _draw() -> void:
 	draw_trail(triton_trail, Color(1.0, 0.68, 0.25, 0.70))
 	draw_trail(companion_trail, Color(0.25, 0.90, 0.65, 0.70))
 
-	draw_circle(centre, maxf(2.0, pixels_per_unit), Color(0.25, 0.50, 1.0))
+	for i in range(4):
+		draw_trail(primordial_trails[i], PRIMORDIAL_COLOURS[i])
+
+	# Neptune is much larger than either moon. Use a minimum screen radius
+	# so it remains visible when zoomed out (visual size is not to scale).
+	draw_circle(centre, maxf(18.0, pixels_per_unit), Color(0.25, 0.50, 1.0))
 	if not samples.is_empty():
 		draw_circle(simulation_to_screen(triton_position), 6.0, Color(1.0, 0.68, 0.25))
 		draw_circle(simulation_to_screen(companion_position), 6.0, Color(0.25, 0.90, 0.65))
 
 	var font: Font = ThemeDB.fallback_font
+	if not samples.is_empty():
+		for i in range(4):
+			var point: Vector2 = simulation_to_screen(primordial_positions[i])
+			draw_circle(point, 4.0, PRIMORDIAL_COLOURS[i])
+			draw_string(font, point + Vector2(7, -7), PRIMORDIAL_NAMES[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 	draw_string(font, Vector2(18, 31), status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 17)
-	draw_string(font, Vector2(18, 56), "Separation = %.4f  |  Binary energy = %s" % [current_separation, energy_text(binary_energy)], HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
+	draw_string(font, Vector2(18, 56), "Separation = %.4f  |  Specific binary energy = %s" % [current_separation, energy_text(binary_energy)], HORIZONTAL_ALIGNMENT_LEFT, -1, 16)
 	draw_string(font, Vector2(18, 78), "Neptune-relative energies: Triton %s  |  Companion %s" % [energy_text(triton_energy), energy_text(companion_energy)], HORIZONTAL_ALIGNMENT_LEFT, -1, 15)
 	draw_string(font, Vector2(18, 105), "Blue: Neptune  |  Orange: Triton  |  Green: Companion", HORIZONTAL_ALIGNMENT_LEFT, -1, 14)
 	draw_string(font, Vector2(18, 127), "Space: pause  |  Up/Down: speed  |  +/-: zoom  |  C: camera (%s)" % camera_mode, HORIZONTAL_ALIGNMENT_LEFT, -1, 14)

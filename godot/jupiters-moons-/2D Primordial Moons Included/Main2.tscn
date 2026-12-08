@@ -1,0 +1,18 @@
+[gd_scene format=3 uid="uid://bupuse88rvywm"]
+
+[ext_resource type="Script" uid="uid://b7ghassgkbe7j" path="res://2D Primordial Moons Included/Main.gd" id="1_mw4br"]
+[ext_resource type="Script" uid="uid://budgik5g01xna" path="res://2D Primordial Moons Included/OrbitPlot.gd" id="2_ch2ib"]
+
+[node name="Main2" type="Node2D" unique_id=1699973679]
+script = ExtResource("1_mw4br")
+
+[node name="OrbitPlot" type="Node2D" parent="." unique_id=629178757]
+script = ExtResource("2_ch2ib")
+
+[node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=772898633]
+
+[node name="Control" type="Control" parent="CanvasLayer" unique_id=197785810]
+layout_mode = 3
+anchors_preset = 0
+offset_right = 40.0
+offset_bottom = 40.0
